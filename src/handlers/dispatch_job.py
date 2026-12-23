@@ -9,7 +9,7 @@ import boto3
 from botocore.exceptions import ClientError
 
 from gridshift.models import JobSpec, format_time
-from handlers.common import STARTED_BY_PREFIX, jobs_table, load_job, logger, utcnow
+from handlers.common import STARTED_BY_PREFIX, jobs_table, load_job, logger, stop_abandoned_task, utcnow
 
 NETWORK_PARAMETER = "/gridshift/worker/network"
 
@@ -29,7 +29,9 @@ def handler(event, _context):
     job_id = event["job_id"]
     region = event["region"]
     capacity = event["capacity_provider"]
-    spec = JobSpec.from_json(load_job(job_id)["spec"])
+    job = load_job(job_id)
+    spec = JobSpec.from_json(job["spec"])
+    stop_abandoned_task(job)
     worker = _worker_config(region)
 
     # Store the token before starting the task so the completion event can always find it.
@@ -47,6 +49,8 @@ def handler(event, _context):
         taskDefinition=worker["task_definition_family"],
         capacityProviderStrategy=[{"capacityProvider": capacity, "weight": 1}],
         count=1,
+        # Step Functions may retry this Lambda; the token makes ECS return the same task.
+        clientToken=f"{job_id}-{capacity}",
         startedBy=f"{STARTED_BY_PREFIX}{job_id}",
         networkConfiguration={
             "awsvpcConfiguration": {

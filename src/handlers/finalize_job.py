@@ -9,7 +9,7 @@ import boto3
 from gridshift import energy
 from gridshift.models import JobSpec, format_time
 from gridshift.regions import get_profile
-from handlers.common import emit_metrics, jobs_table, load_job, logger, to_dynamo, utcnow
+from handlers.common import emit_metrics, jobs_table, load_job, logger, stop_abandoned_task, to_dynamo, utcnow
 
 _sns = boto3.client("sns")
 
@@ -19,17 +19,19 @@ def _measured(spec: JobSpec, decision: dict, run: dict) -> dict:
     region = run.get("region") or decision["region"]
     # A fallback run happens outside the planned slot, so use that region's static average.
     intensity = decision["intensity"] if region == decision["region"] else get_profile(region).static_intensity
-    kwh = spec.compute_kwh(hours)
+    emitted = energy.grams_co2(spec.compute_kwh(hours), intensity)
     if region != spec.data_region:
-        kwh += energy.transfer_kwh(spec.input_data_gb)
-    emitted = energy.grams_co2(kwh, intensity)
+        emitted += energy.transfer_grams_co2(
+            spec.input_data_gb, get_profile(spec.data_region).static_intensity, get_profile(region).static_intensity
+        )
     baseline = energy.grams_co2(spec.compute_kwh(hours), decision["baseline_intensity"])
     return {
         "region": region,
         "runtime_seconds": round(hours * 3600, 1),
-        "carbon_g": round(emitted, 3),
-        "baseline_carbon_g": round(baseline, 3),
-        "carbon_saved_g": round(baseline - emitted, 3),
+        # Short jobs emit well under a milligram, so keep micrograms.
+        "carbon_g": round(emitted, 6),
+        "baseline_carbon_g": round(baseline, 6),
+        "carbon_saved_g": round(baseline - emitted, 6),
     }
 
 
@@ -54,10 +56,11 @@ def handler(event, _context):
         )
         message = (
             f"Job {spec.name} ({job_id}) succeeded in {result['region']} after {result['runtime_seconds']:.0f}s. "
-            f"Emitted {result['carbon_g']:.1f} gCO2e, saved {result['carbon_saved_g']:.1f} gCO2e "
+            f"Emitted {result['carbon_g']:.3g} gCO2e, saved {result['carbon_saved_g']:.3g} gCO2e "
             f"versus running now in {spec.data_region}."
         )
     else:
+        stop_abandoned_task(job)
         error = event.get("error") or {}
         values[":e"] = to_dynamo({"error": error.get("Error", "Unknown"), "cause": error.get("Cause", "")[:1000]})
         update += ", #result = :e"

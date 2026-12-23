@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -85,8 +86,11 @@ class JobSpec:
             utilization = float(data.get("cpu_utilization", energy.DEFAULT_UTILIZATION))
         except KeyError as exc:
             raise ValidationError(f"{exc.args[0]} is required") from None
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise ValidationError("numeric fields must be numbers") from None
+        # json.loads accepts NaN and Infinity, and NaN slips through range checks.
+        if not all(map(math.isfinite, (vcpu, memory_gb, input_gb, overhead, utilization))):
+            raise ValidationError("numeric fields must be finite numbers")
 
         if vcpu not in FARGATE_SIZES:
             raise ValidationError(f"vcpu must be one of {sorted(FARGATE_SIZES)}")

@@ -64,6 +64,15 @@ class ControlPlaneStack(Stack):
         topic = sns.Topic(self, "Notifications", display_name="GridShift", enforce_ssl=True)
         if alert_email:
             topic.add_subscription(subscriptions.EmailSubscription(alert_email))
+        # enforce_ssl replaces the topic's default policy, so alarms need an explicit grant.
+        topic.add_to_resource_policy(
+            iam.PolicyStatement(
+                actions=["sns:Publish"],
+                principals=[iam.ServicePrincipal("cloudwatch.amazonaws.com")],
+                resources=[topic.topic_arn],
+                conditions={"StringEquals": {"aws:SourceAccount": self.account}},
+            )
+        )
 
         environment = {
             "HOME_REGION": self.region,
@@ -163,6 +172,18 @@ class ControlPlaneStack(Stack):
             )
         )
 
+        # Both stop a task whose attempt timed out, so it doesn't keep running and billing.
+        for fn in (dispatch_fn, finalize_fn):
+            fn.add_to_role_policy(
+                iam.PolicyStatement(
+                    actions=["ecs:StopTask"],
+                    resources=[
+                        f"arn:{self.partition}:ecs:{region}:{self.account}:task/{CLUSTER_NAME}/*"
+                        for region in worker_regions
+                    ],
+                )
+            )
+
         # Workflow -------------------------------------------------------------------------
         finalize_failed = tasks.LambdaInvoke(
             self,
@@ -237,7 +258,7 @@ class ControlPlaneStack(Stack):
             "JobWorkflow",
             definition_body=sfn.DefinitionBody.from_chainable(definition),
             tracing_enabled=True,
-            timeout=Duration.days(8),
+            timeout=Duration.days(12),
             logs=sfn.LogOptions(
                 destination=logs.LogGroup(
                     self, "WorkflowLogs", retention=logs.RetentionDays.TWO_WEEKS, removal_policy=RemovalPolicy.DESTROY
@@ -308,19 +329,24 @@ class ControlPlaneStack(Stack):
             threshold=1,
             evaluation_periods=1,
             treat_missing_data=cw.TreatMissingData.NOT_BREACHING,
-            alarm_description="A GridShift job failed on both Spot and the on-demand fallback",
+            alarm_description="A GridShift job failed (see the job record for the reason)",
         )
         failed_alarm.add_alarm_action(cw_actions.SnsAction(topic))
 
         def gridshift_metric(name: str, label: str) -> cw.Metric:
             return cw.Metric(
-                namespace="GridShift", metric_name=name, statistic="Sum", period=Duration.days(1), label=label
+                namespace="GridShift",
+                metric_name=name,
+                dimensions_map={"Provider": carbon_provider},
+                statistic="Sum",
+                period=Duration.days(1),
+                label=label,
             )
 
         dashboard = cw.Dashboard(self, "Dashboard", dashboard_name="GridShift")
         dashboard.add_widgets(
             cw.SingleValueWidget(
-                title="CO2e saved (g, 7 days)",
+                title="CO2e saved per day (g)",
                 metrics=[
                     cw.MathExpression(
                         expression="SUM(SEARCH('{GridShift,Region} MetricName=\"CarbonSavedGrams\"', 'Sum', 86400))",

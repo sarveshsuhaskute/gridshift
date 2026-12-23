@@ -17,6 +17,8 @@ from handlers.common import STARTED_BY_PREFIX, jobs_table, logger
 
 _sfn = boto3.client("stepfunctions")
 
+EXPIRED_TOKEN_ERRORS = {"TaskTimedOut", "TaskDoesNotExist", "InvalidToken"}
+
 
 def _claim_token(job_id: str, task_arn: str) -> str | None:
     # A very fast task can stop before the dispatcher records its ARN. In that case accept the
@@ -38,6 +40,20 @@ def _claim_token(job_id: str, task_arn: str) -> str | None:
             return None
         raise
     return old["Attributes"]["task_token"]
+
+
+def _restore_token(job_id: str, task_arn: str, token: str) -> None:
+    try:
+        jobs_table().update_item(
+            Key={"job_id": job_id},
+            UpdateExpression="SET task_token = :t",
+            ConditionExpression="task_arn = :a AND attribute_not_exists(task_token)",
+            ExpressionAttributeValues={":t": token, ":a": task_arn},
+        )
+    except ClientError as exc:
+        # A newer attempt owns the record now, so this token is obsolete.
+        if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
 
 
 def handler(event, _context):
@@ -78,7 +94,11 @@ def handler(event, _context):
                 error=stop_code or "TaskFailed",
                 cause=f"exit code {exit_code}: {reason}"[:256],
             )
-    except _sfn.exceptions.TaskTimedOut:
-        logger.warning("task token for job %s already timed out", job_id)
-    except _sfn.exceptions.InvalidToken:
-        logger.warning("task token for job %s is no longer valid", job_id)
+    except Exception as exc:
+        code = exc.response["Error"]["Code"] if isinstance(exc, ClientError) else ""
+        if code in EXPIRED_TOKEN_ERRORS:
+            logger.warning("the workflow is no longer waiting for job %s: %s", job_id, code)
+            return
+        # The token was claimed but not delivered: put it back so the event's retry can use it.
+        _restore_token(job_id, task_arn, token)
+        raise

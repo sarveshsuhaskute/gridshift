@@ -117,6 +117,9 @@ Set `network_mode` in `cdk.json`:
 | `public` (default) | Public subnets, no inbound rules, no NAT | Pulled from ECR Public | None |
 | `private` | Isolated subnets, no internet route at all | ECR pull-through cache in each region | VPC endpoints, about $0.01/hour each per AZ |
 
+In `private` mode, run `make prime-images` once after deploying (needs Docker). ECR needs internet
+access the first time it caches an image, and isolated subnets have none. Later pulls don't need it.
+
 #### Keyless deploys from GitHub Actions
 
 `make deploy` also creates `GridShift-GitHubDeploy`, an IAM role that GitHub Actions can assume

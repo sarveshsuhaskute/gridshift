@@ -31,3 +31,8 @@ def transfer_kwh(gigabytes: float) -> float:
 
 def grams_co2(kwh: float, intensity_g_per_kwh: float) -> float:
     return kwh * intensity_g_per_kwh
+
+
+def transfer_grams_co2(gigabytes: float, source_intensity: float, destination_intensity: float) -> float:
+    """Emissions of an inter-region transfer; network energy is split between both ends."""
+    return grams_co2(transfer_kwh(gigabytes), (source_intensity + destination_intensity) / 2)

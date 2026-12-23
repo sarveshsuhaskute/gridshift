@@ -21,7 +21,7 @@ DEFAULT_STEP_MINUTES = 30
 # Extra time reserved before the deadline so a Spot interruption can still be retried.
 DEADLINE_SAFETY_FACTOR = 0.2
 FULL_COVERAGE = 0.999
-# Keeps every wait well inside the workflow's 8-day execution limit.
+# Leaves room in the workflow's 12-day limit for a 24 h job to time out on Spot and rerun.
 MAX_DELAY = timedelta(days=7)
 
 
@@ -123,9 +123,7 @@ def _score(
     cost = hours * (job.vcpu * region.spot_vcpu_hour + job.memory_gb * region.spot_gb_hour)
 
     if region.region != data_region.region and job.input_data_gb > 0:
-        # Network energy is split between both ends, so use the mean of their static averages.
-        network_intensity = (region.static_intensity + data_region.static_intensity) / 2
-        carbon += energy.grams_co2(energy.transfer_kwh(job.input_data_gb), network_intensity)
+        carbon += energy.transfer_grams_co2(job.input_data_gb, data_region.static_intensity, region.static_intensity)
         cost += job.input_data_gb * data_region.transfer_cost_per_gb(region.region)
 
     return Candidate(region.region, start, intensity, carbon, cost, coverage)
@@ -202,12 +200,12 @@ def plan(
         start_at=format_time(best.start),
         fallback_region=fallback,
         intensity=round(best.intensity, 2),
-        est_carbon_g=round(best.carbon_g, 3),
+        est_carbon_g=round(best.carbon_g, 6),
         est_cost_usd=round(best.cost_usd, 6),
         data_source=best.data_source,
         baseline_region=job.data_region,
         baseline_intensity=round(baseline.intensity, 2),
-        baseline_carbon_g=round(baseline.carbon_g, 3),
+        baseline_carbon_g=round(baseline.carbon_g, 6),
         baseline_cost_usd=round(baseline.cost_usd, 6),
         carbon_saved_pct=round(saved_pct, 2),
         cost_overhead_pct=round(overhead_pct, 2),

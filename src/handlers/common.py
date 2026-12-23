@@ -11,6 +11,7 @@ from decimal import Decimal
 from functools import cache
 
 import boto3
+from botocore.exceptions import ClientError
 
 logger = logging.getLogger()
 logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
@@ -64,6 +65,26 @@ def load_job(job_id: str) -> dict:
     if item is None:
         raise KeyError(f"job {job_id} not found")
     return from_dynamo(item)
+
+
+def stop_abandoned_task(job: dict) -> None:
+    """Stop the job's last ECS task if the workflow gave up on it while it was still running.
+
+    A task token that was never claimed means no completion event arrived, i.e. the attempt
+    timed out. Step Functions doesn't stop the task itself, so it would keep running and billing.
+    """
+    task_arn = job.get("task_arn")
+    if not task_arn or not job.get("task_token"):
+        return
+    region, cluster = task_arn.split(":")[3], task_arn.split("/")[1]
+    try:
+        boto3.client("ecs", region_name=region).stop_task(
+            cluster=cluster, task=task_arn, reason="GridShift: attempt timed out"
+        )
+        logger.warning("stopped abandoned task %s", task_arn)
+    except ClientError as exc:
+        # Best effort: the task may have just stopped, and this must not block the retry.
+        logger.warning("could not stop task %s: %s", task_arn, exc)
 
 
 def http_response(status: int, body: dict) -> dict:

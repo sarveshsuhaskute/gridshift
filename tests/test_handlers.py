@@ -1,8 +1,10 @@
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from unittest import mock
 
 import pytest
+from botocore.exceptions import ClientError
 
 TASK_ARN = "arn:aws:ecs:eu-north-1:123456789012:task/gridshift-workers/abc"
 
@@ -212,3 +214,53 @@ def test_ingest_stores_forecasts_and_survives_a_failing_region(aws):
     items = aws.Table("forecasts").scan()["Items"]
     assert {i["region"] for i in items} == {"us-east-1", "eu-north-1"}
     assert all(int(i["expires_at"]) > 0 and i["provider"] == "fake" for i in items)
+
+
+def test_failed_delivery_keeps_the_token_for_the_retry(aws):
+    aws.Table("jobs").put_item(Item={"job_id": "job-1", "task_arn": TASK_ARN, "task_token": "token-1"})
+    from handlers import complete_job
+
+    throttled = ClientError({"Error": {"Code": "ThrottlingException"}}, "SendTaskSuccess")
+    with mock.patch.object(complete_job, "_sfn") as sfn:
+        sfn.send_task_success.side_effect = [throttled, None]
+        with pytest.raises(ClientError):
+            complete_job.handler(stopped_event(), None)
+        complete_job.handler(stopped_event(), None)  # EventBridge/Lambda retry
+    assert [c.kwargs["taskToken"] for c in sfn.send_task_success.call_args_list] == ["token-1", "token-1"]
+
+
+def test_event_for_an_expired_token_is_not_retried(aws):
+    aws.Table("jobs").put_item(Item={"job_id": "job-1", "task_arn": TASK_ARN, "task_token": "token-1"})
+    from handlers import complete_job
+
+    with mock.patch.object(complete_job, "_sfn") as sfn:
+        sfn.send_task_success.side_effect = ClientError({"Error": {"Code": "TaskTimedOut"}}, "SendTaskSuccess")
+        complete_job.handler(stopped_event(), None)
+
+
+@pytest.mark.parametrize("token, stopped", [({"task_token": "token-1"}, True), ({}, False)])
+def test_finalize_stops_a_task_only_if_it_timed_out(aws, token, stopped):
+    stored_job(aws, task_arn=TASK_ARN, **token)
+    from handlers import common, finalize_job
+
+    with mock.patch.object(finalize_job, "_sns"), mock.patch.object(common.boto3, "client") as client:
+        finalize_job.handler({"job_id": "job-1", "outcome": "FAILED", "error": {"Error": "States.Timeout"}}, None)
+    assert client.return_value.stop_task.called is stopped
+    if stopped:
+        client.assert_called_once_with("ecs", region_name="eu-north-1")
+        assert client.return_value.stop_task.call_args.kwargs["cluster"] == "gridshift-workers"
+
+
+def test_short_jobs_and_transfers_are_measured_like_the_plan():
+    from gridshift import energy
+    from gridshift.models import JobSpec
+    from handlers.finalize_job import _measured
+
+    spec = JobSpec("j", "n", ("x",), 0.25, 0.5, 3, datetime(2099, 1, 1, tzinfo=UTC), "us-east-1", cpu_utilization=0.05)
+    decision = {"region": "eu-north-1", "intensity": 25, "baseline_intensity": 380}
+    run = {"runtime_seconds": 120, "region": "eu-north-1"}
+    result = _measured(spec, decision, run)
+    assert result["carbon_g"] / result["baseline_carbon_g"] == pytest.approx(25 / 380, rel=1e-2)  # not rounded to 0
+
+    moved = _measured(replace(spec, input_data_gb=5), decision, run)
+    assert moved["carbon_g"] - result["carbon_g"] == pytest.approx(energy.transfer_grams_co2(5, 380, 25))

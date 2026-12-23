@@ -99,6 +99,14 @@ def test_control_plane_dispatcher_cannot_run_arbitrary_tasks():
         "AWS::ApiGatewayV2::Stage",
         {"DefaultRouteSettings": {"ThrottlingRateLimit": 10, "ThrottlingBurstLimit": 20}},
     )
+    # Alarms can only notify if the topic policy lets CloudWatch publish.
+    (topic_policy,) = template.find_resources("AWS::SNS::TopicPolicy").values()
+    allowed = [st for st in topic_policy["Properties"]["PolicyDocument"]["Statement"] if st["Effect"] == "Allow"]
+    assert [st["Principal"] for st in allowed] == [{"Service": "cloudwatch.amazonaws.com"}]
+    # CloudWatch only finds a metric when the dashboard names the dimension it was emitted with.
+    (dashboard,) = template.find_resources("AWS::CloudWatch::Dashboard").values()
+    assert '"ForecastPointsStored","Provider","static"' in render(dashboard["Properties"]["DashboardBody"])
+    assert sum("ecs:StopTask" in json.dumps(st["Action"]) for st in policy_statements(template)) == 2
     run_task = [st for st in policy_statements(template) if "ecs:RunTask" in json.dumps(st["Action"])]
     assert len(run_task) == 1
     resources = run_task[0]["Resource"]

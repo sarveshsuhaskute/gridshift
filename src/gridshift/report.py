@@ -81,8 +81,8 @@ def to_markdown(summary: Summary, generated_at: str, home_region: str) -> str:
         "|---|---|",
         f"| Jobs | {summary.total} ({summary.succeeded} succeeded, {summary.failed} failed, "
         f"{summary.pending} pending) |",
-        f"| CO2e emitted | {summary.carbon_g:.1f} g |",
-        f"| CO2e at baseline | {summary.baseline_carbon_g:.1f} g |",
+        f"| CO2e emitted | {summary.carbon_g:.3g} g |",
+        f"| CO2e at baseline | {summary.baseline_carbon_g:.3g} g |",
         f"| **CO2e reduction** | **{summary.carbon_saved_pct:.1f}%** |",
         f"| Estimated compute cost vs. baseline | {summary.cost_overhead_pct:+.1f}% |",
         f"| Median delay before start | {summary.median_delay_minutes:.0f} min |",

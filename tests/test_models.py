@@ -42,6 +42,9 @@ def test_valid_request_round_trips_through_json():
         ({"allowed_regions": []}, "allowed_regions"),
         ({"vcpu": "lots"}, "numeric"),
         ({"cpu_utilization": 0}, "cpu_utilization"),
+        ({"input_data_gb": float("nan")}, "finite"),
+        ({"input_data_gb": float("inf")}, "finite"),
+        ({"est_runtime_minutes": float("inf")}, "numeric"),
         ({"cpu_utilization": 1.5}, "cpu_utilization"),
     ],
 )

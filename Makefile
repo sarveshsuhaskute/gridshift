@@ -1,7 +1,7 @@
 PY := .venv/bin/python
 CDK := npx -y aws-cdk@2
 
-.PHONY: install test lint synth bootstrap deploy destroy plan prices benchmark-submit benchmark-report
+.PHONY: install test lint synth bootstrap deploy destroy plan prices benchmark-submit benchmark-report prime-images
 
 install:
 	python3 -m venv .venv
@@ -21,6 +21,16 @@ bootstrap:
 	ACCOUNT=$$(aws sts get-caller-identity --query Account --output text); \
 	for region in $$($(PY) -c "import json; print(' '.join(json.load(open('cdk.json'))['context']['worker_regions']))"); do \
 		$(CDK) bootstrap aws://$$ACCOUNT/$$region; \
+	done
+
+# Private network mode only, once after deploying: the first pull through an ECR cache needs
+# internet access, which isolated subnets don't have, so do it from here. Needs Docker.
+prime-images:
+	set -e; ACCOUNT=$$(aws sts get-caller-identity --query Account --output text); \
+	for region in $$($(PY) -c "import json; print(' '.join(json.load(open('cdk.json'))['context']['worker_regions']))"); do \
+		registry=$$ACCOUNT.dkr.ecr.$$region.amazonaws.com; \
+		aws ecr get-login-password --region $$region | docker login --username AWS --password-stdin $$registry; \
+		docker pull --platform linux/amd64 $$registry/ecr-public/docker/library/python:3.12-slim; \
 	done
 
 deploy:
